@@ -88,7 +88,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:600}
 .crh{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px}
 .crh b{flex:1 1 220px;font-size:17px}
 #crView{flex:1;position:relative;overflow:hidden;margin:0 12px;border:2px solid var(--acc);border-radius:10px;background:#000;touch-action:none;cursor:grab}
-#crImg{position:absolute;max-width:none;user-select:none;-webkit-user-drag:none;pointer-events:none}
+#crCv{position:absolute;inset:0;width:100%;height:100%;display:block}
 .crp{margin:8px 12px 14px;color:var(--mute);font-size:13px}
 @media(max-width:600px){
  #tools{left:50%;top:auto;bottom:10px;transform:translateX(-50%);flex-direction:row;gap:2px;padding:4px}
@@ -157,7 +157,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:600}
 
 <div id="crop" role="dialog" aria-label="Encuadrar plano">
  <div class="crh"><b>Encuadra la zona que quieres traer</b><button class="btn" id="crAll">Ver todo</button><button class="btn" id="crNo">Cancelar</button><button class="btn pri" id="crOk">Importar vista</button></div>
- <div id="crView"><img id="crImg" alt="Vista del plano"></div>
+ <div id="crView"><canvas id="crCv" aria-label="Vista del plano"></canvas></div>
  <p class="crp">Arrastra para mover; pellizca o usa la rueda para acercar. Se importa exactamente lo que ves dentro del marco.</p>
 </div>
 
@@ -295,7 +295,7 @@ function finishErase(){if(erSnap&&strokes!==erSnap.s){U.push(erSnap);R=[];save()
 function eraseAt(x,y){const r=S.size.borrador/2/view.z;const kill=strokes.filter(s=>s.layer===active&&!s.lock&&hit(s,x,y,r+s.size/2));
  if(kill.length){strokes=strokes.filter(s=>!kill.includes(s));renderBase()}else req()}
 function startPinch(ts){const[a,b]=ts;pinch={d:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),cx:(a.x+b.x)/2,cy:(a.y+b.y)/2,x:view.x,y:view.y,z:view.z,t:performance.now(),moved:0,done:false};mode='pinch'}
-function zoomAt(sx,sy,z){z=clamp(z,.05,40);const wx=(sx-view.x)/view.z,wy=(sy-view.y)/view.z;view.z=z;view.x=sx-wx*z;view.y=sy-wy*z}
+function zoomAt(sx,sy,z){z=clamp(z,.05,400);const wx=(sx-view.x)/view.z,wy=(sy-view.y)/view.z;view.z=z;view.x=sx-wx*z;view.y=sy-wy*z}
 
 cv.addEventListener('pointerdown',e=>{
  closePops();
@@ -332,7 +332,7 @@ cv.addEventListener('pointermove',e=>{
  const pp=ptrs.get(e.pointerId);if(!pp)return;pp.x=e.clientX;pp.y=e.clientY;
  if(mode==='pinch'){
   const ts=[...ptrs.values()].filter(p=>p.t==='touch');if(ts.length<2)return;const[a,b]=ts;
-  const d=Math.hypot(a.x-b.x,a.y-b.y),cx=(a.x+b.x)/2,cy=(a.y+b.y)/2,z=clamp(pinch.z*d/pinch.d,.05,40);
+  const d=Math.hypot(a.x-b.x,a.y-b.y),cx=(a.x+b.x)/2,cy=(a.y+b.y)/2,z=clamp(pinch.z*d/pinch.d,.05,400);
   const wx=(pinch.cx-pinch.x)/pinch.z,wy=(pinch.cy-pinch.y)/pinch.z;view.z=z;view.x=cx-wx*z;view.y=cy-wy*z;
   pinch.moved=Math.max(pinch.moved,Math.abs(d-pinch.d)+Math.hypot(cx-pinch.cx,cy-pinch.cy));renderBase();return;
  }
@@ -479,16 +479,25 @@ function openCrop(text,name){
  let vb=(root.getAttribute('viewBox')||'').trim().split(/[\s,]+/).map(Number);
  if(vb.length!==4||vb.some(v=>!isFinite(v))||vb[2]<=0||vb[3]<=0)vb=[0,0,parseFloat(root.getAttribute('width'))||1000,parseFloat(root.getAttribute('height'))||1000];
  root.setAttribute('viewBox',vb.join(' '));root.setAttribute('preserveAspectRatio','none');root.removeAttribute('width');root.removeAttribute('height');
- const pv=root.cloneNode(true);
- pv.querySelectorAll('*').forEach(el=>{for(const k of['stroke','fill']){const v=el.getAttribute(k);if(v&&isBlack(v))el.setAttribute(k,'#fff')}const sa=el.getAttribute('style');if(sa)el.setAttribute('style',sa.replace(/(stroke|fill)\s*:\s*([^;]+)/g,(m,k,v)=>isBlack(v)?k+':#fff':m))});
- const stl=document.createElementNS(SVGNS,'style');stl.textContent='*{vector-effect:non-scaling-stroke;stroke-width:1px!important}symbol,svg{overflow:visible}';pv.insertBefore(stl,pv.firstChild);
- const bgr=document.createElementNS(SVGNS,'rect');[['x',vb[0]],['y',vb[1]],['width',vb[2]],['height',vb[3]],['fill','#000']].forEach(q=>bgr.setAttribute(q[0],q[1]));pv.insertBefore(bgr,stl.nextSibling);
- CR={root,vb,name,z:1,tx:0,ty:0};$('crImg').src=svgURL(new XMLSerializer().serializeToString(pv));
- closePops();$('crop').classList.add('open');requestAnimationFrame(cropFit);
+ closePops();toast('Preparando la vista del plano…');
+ setTimeout(()=>{let G;try{G=svgGeom(root)}catch(e){G=[]}
+  if(!G.length){toast('El plano está vacío o no se pudo leer');return}
+  const paths=new Map(),texts=[];
+  for(const g of G){if(g.k==='t'){texts.push({...g,col:cadCol(g.c)});continue}const c=cadCol(g.c);let P=paths.get(c);if(!P){P=new Path2D();paths.set(c,P)}P.moveTo(g.p[0][0],g.p[0][1]);for(let i=1;i<g.p.length;i++)P.lineTo(g.p[i][0],g.p[i][1])}
+  CR={root,vb,name,G,paths,texts,z:1,tx:0,ty:0};$('crop').classList.add('open');requestAnimationFrame(cropFit);
+ },30);
 }
 function cropFit(){const r=$('crView').getBoundingClientRect(),vb=CR.vb;CR.z=Math.min(r.width/vb[2],r.height/vb[3])*.96;CR.tx=(r.width-vb[2]*CR.z)/2;CR.ty=(r.height-vb[3]*CR.z)/2;cropApply()}
-function cropApply(){const i=$('crImg').style,vb=CR.vb;i.width=vb[2]*CR.z+'px';i.height=vb[3]*CR.z+'px';i.left=CR.tx+'px';i.top=CR.ty+'px'}
-function cropZoom(sx,sy,z){const vb=CR.vb,r=$('crView').getBoundingClientRect();z=clamp(z,Math.min(r.width/vb[2],r.height/vb[3])*.2,30000/Math.max(vb[2],vb[3]));const k=z/CR.z;CR.tx=sx-(sx-CR.tx)*k;CR.ty=sy-(sy-CR.ty)*k;CR.z=z;cropApply()}
+let crNeed=false;function cropApply(){if(!crNeed){crNeed=true;requestAnimationFrame(cropDraw)}}
+function cropDraw(){crNeed=false;if(!CR)return;const c=$('crCv'),r=$('crView').getBoundingClientRect(),d=Math.min(devicePixelRatio||1,2.5),w=Math.round(r.width*d),h=Math.round(r.height*d);
+ if(c.width!==w||c.height!==h){c.width=w;c.height=h}const g=c.getContext('2d'),z=CR.z,vb=CR.vb;
+ g.setTransform(1,0,0,1,0,0);g.fillStyle='#000';g.fillRect(0,0,w,h);
+ g.setTransform(d*z,0,0,d*z,d*(CR.tx-vb[0]*z),d*(CR.ty-vb[1]*z));g.lineWidth=1/z;g.lineJoin=g.lineCap='round';
+ for(const[col,P]of CR.paths){g.strokeStyle=col;g.stroke(P)}
+ for(const t of CR.texts){if(t.h*z<3)continue;g.save();g.translate(t.x,t.y);g.rotate(t.rot||0);const k=t.h/100;g.scale(k,k);g.font='100px "Hanken Grotesk",system-ui,sans-serif';g.fillStyle=t.col;g.textAlign=t.al||'left';g.textBaseline=t.bl||'alphabetic';g.fillText(t.t,0,0);g.restore()}
+}
+new ResizeObserver(()=>{if(CR)cropApply()}).observe($('crView'));
+function cropZoom(sx,sy,z){const vb=CR.vb,r=$('crView').getBoundingClientRect();const fit=Math.min(r.width/vb[2],r.height/vb[3]);z=clamp(z,fit*.2,fit*20000);const k=z/CR.z;CR.tx=sx-(sx-CR.tx)*k;CR.ty=sy-(sy-CR.ty)*k;CR.z=z;cropApply()}
 {const v=$('crView');let st=null;
  const loc=e=>{const r=v.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]};
  v.addEventListener('pointerdown',e=>{v.setPointerCapture(e.pointerId);crP.set(e.pointerId,loc(e));const P=[...crP.values()];
@@ -505,10 +514,10 @@ $('crNo').onclick=()=>{$('crop').classList.remove('open');CR=null};
 const loadImg=u=>new Promise((ok,ko)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=ko;i.src=u});
 function placeImg(src,ar,name){const[cx,cy]=toW(W/2,H/2),w=Math.min(W*.8,H*.75*ar)/view.z,h=w/ar;placeLayer(name,[{type:'img',src,x:cx-w/2,y:cy-h/2,w,h,size:0}])}
 $('crOk').onclick=async()=>{
- if(!CR)return;const r=$('crView').getBoundingClientRect(),{vb,z,tx,ty,root,name}=CR,x0=vb[0]-tx/z,y0=vb[1]-ty/z;
+ if(!CR)return;const r=$('crView').getBoundingClientRect(),CR0=CR,{vb,z,tx,ty,name}=CR,x0=vb[0]-tx/z,y0=vb[1]-ty/z;
  $('crop').classList.remove('open');CR=null;toast('Convirtiendo el plano…');await new Promise(ok=>setTimeout(ok,40));
  try{const win=[x0,y0,x0+r.width/z,y0+r.height/z],G=[];
-  for(const g of svgGeom(root)){if(g.k==='t'){if(g.x>=win[0]&&g.x<=win[2]&&g.y>=win[1]&&g.y<=win[3])G.push(g);continue}
+  for(const g of CR0.G){if(g.k==='t'){if(g.x>=win[0]&&g.x<=win[2]&&g.y>=win[1]&&g.y<=win[3])G.push(g);continue}
    let a=1e300,b=1e300,c=-1e300,d=-1e300;for(const q of g.p){a=Math.min(a,q[0]);b=Math.min(b,q[1]);c=Math.max(c,q[0]);d=Math.max(d,q[1])}
    if(c<win[0]||a>win[2]||d<win[1]||b>win[3])continue;
    if(a>=win[0]&&c<=win[2]&&b>=win[1]&&d<=win[3])G.push(g);else clipPoly(g.p,win).forEach(p=>G.push({k:'l',p,c:g.c}))}
@@ -739,7 +748,7 @@ function applyDrawing(id,data){
  if(data){
   try{const b=JSON.parse(data.body);if(Array.isArray(b.strokes))strokes=b.strokes.filter(x=>x&&typeof x==='object');if(Array.isArray(b.layers)&&b.layers.length)layers=b.layers}catch(e){}
   const m=data.meta||{};curName=String(m.name||'Sin título').slice(0,60);curThumb=typeof m.thumb==='string'?m.thumb:'';myUpdated=+m.updated||0;lastN=+data.n||0;
-  if(m.view&&isFinite(m.view.z)&&isFinite(m.view.x)&&isFinite(m.view.y))view={x:+m.view.x,y:+m.view.y,z:clamp(+m.view.z,.05,40)};
+  if(m.view&&isFinite(m.view.z)&&isFinite(m.view.x)&&isFinite(m.view.y))view={x:+m.view.x,y:+m.view.y,z:clamp(+m.view.z,.05,400)};
   active=layers.some(l=>l.id===m.active)?m.active:layers[layers.length-1].id;
  }
  lastBody=data?bodyNow():'';lastMeta=data?JSON.stringify({curName,view,active}):'';
