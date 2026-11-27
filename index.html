@@ -666,7 +666,7 @@ function importDXF(txt,name){
  placeLayer('Plano: '+name,items);toast(`Plano importado: ${items.length-1} elementos. Para moverlo, cambiar su tamaño o borrarlo, tócalo con el lazo`);
 }
 $('fileIn').onchange=async e=>{
- const f=e.target.files[0];e.target.value='';if(!f)return;const n=(f.name||'archivo').slice(0,40),ext=(n.split('.').pop()||'').toLowerCase();
+ const f=e.target.files[0];e.target.value='';if(!f)return;const full=f.name||'archivo',ext=(full.includes('.')?full.split('.').pop():'').toLowerCase(),n=full.replace(/\.[^.]+$/,'').slice(0,40);
  try{
   if(ext==='dwg'){await importDWG(f,n.replace(/\.dwg$/i,''));return}
   if(ext==='dxf'){toast('Leyendo plano…');importDXF(await f.text(),n.replace(/\.dxf$/i,''));return}
