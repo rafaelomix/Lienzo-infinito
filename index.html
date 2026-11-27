@@ -292,7 +292,7 @@ function addPt(ev){
 }
 function finishDraw(){clearTimeout(holdT);if(cur){delete cur._p;pushU();strokes=[...strokes,cur];cur=null;renderBase();save();renderLayers()}mode=null}
 function finishErase(){if(erSnap&&strokes!==erSnap.s){U.push(erSnap);R=[];save();renderLayers()}erSnap=null}
-function eraseAt(x,y){const r=S.size.borrador/2/view.z;const kill=strokes.filter(s=>s.layer===active&&hit(s,x,y,r+s.size/2));
+function eraseAt(x,y){const r=S.size.borrador/2/view.z;const kill=strokes.filter(s=>s.layer===active&&!s.lock&&hit(s,x,y,r+s.size/2));
  if(kill.length){strokes=strokes.filter(s=>!kill.includes(s));renderBase()}else req()}
 function startPinch(ts){const[a,b]=ts;pinch={d:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),cx:(a.x+b.x)/2,cy:(a.y+b.y)/2,x:view.x,y:view.y,z:view.z,t:performance.now(),moved:0,done:false};mode='pinch'}
 function zoomAt(sx,sy,z){z=clamp(z,.05,40);const wx=(sx-view.x)/view.z,wy=(sy-view.y)/view.z;view.z=z;view.x=sx-wx*z;view.y=sy-wy*z}
@@ -361,6 +361,7 @@ function up(e){
   const vis=new Set(layers.filter(l=>l.vis).map(l=>l.id));let a=1e12,b=1e12,c=-1e12,d=-1e12;lasso.forEach(p=>{a=Math.min(a,p[0]);b=Math.min(b,p[1]);c=Math.max(c,p[0]);d=Math.max(d,p[1])});
   if((c-a+d-b)*view.z<10){const[px,py]=lasso[0],r=12/view.z;out:for(let li=layers.length-1;li>=0;li--){const L=layers[li];if(!L.vis)continue;for(let i=strokes.length-1;i>=0;i--){const s=strokes[i];if(s.layer===L.id&&hit(s,px,py,r+(s.size||0)/2)){sel.add(i);break out}}}}
   else if(lasso.length>2)strokes.forEach((s,i)=>{if(vis.has(s.layer)&&corners(s).some(p=>pip(p[0],p[1],lasso)))sel.add(i)});
+  const gs=new Set();sel.forEach(i=>strokes[i]&&strokes[i].g&&gs.add(strokes[i].g));if(gs.size)strokes.forEach((s,i)=>{if(gs.has(s.g))sel.add(i)});
   lasso=null;mode=null;selUI();return;
  }
  if(mode==='move'||mode==='scale'){mode=null;save();req();return}
@@ -427,8 +428,8 @@ $('zoom').onclick=()=>{zoomAt(W/2,H/2,1);renderBase();save()};
 $('sOk').onclick=()=>{sel.clear();selUI()};
 const delSel=()=>{pushU();strokes=strokes.filter((_,i)=>!sel.has(i));sel.clear();selUI();renderBase();renderLayers();save()};
 $('sDel').onclick=delSel;
-$('sDup').onclick=()=>{pushU();const o=20/view.z,add=[...sel].map(i=>shift(strokes[i],o,o)),n0=strokes.length;strokes=strokes.concat(add);sel=new Set(add.map((_,k)=>n0+k));renderBase();renderLayers();save()};
-$('sCol').onclick=()=>{pushU();strokes=strokes.map((s,i)=>sel.has(i)&&s.type!=='img'?{...s,color:S.color}:s);renderBase();save()};
+$('sDup').onclick=()=>{pushU();const o=20/view.z,gm={},add=[...sel].map(i=>{const c=shift(strokes[i],o,o);if(c.g)c.g=gm[c.g]||(gm[c.g]=newId());return c}),n0=strokes.length;strokes=strokes.concat(add);sel=new Set(add.map((_,k)=>n0+k));renderBase();renderLayers();save()};
+$('sCol').onclick=()=>{pushU();strokes=strokes.map((s,i)=>sel.has(i)&&s.type!=='img'&&!s.lock?{...s,color:S.color}:s);renderBase();save()};
 
 /* ---------- importar: fotos, PDF y planos DXF ---------- */
 $('photoBtn').onclick=()=>{closePops();$('fileIn').click()};
@@ -512,7 +513,7 @@ $('crOk').onclick=async()=>{
    if(c<win[0]||a>win[2]||d<win[1]||b>win[3])continue;
    if(a>=win[0]&&c<=win[2]&&b>=win[1]&&d<=win[3])G.push(g);else clipPoly(g.p,win).forEach(p=>G.push({k:'l',p,c:g.c}))}
   if(!G.length){toast('No hay nada dentro de esa vista');return}
-  const items=cadItems(G,win,false);placeLayer('DWG: '+name,items);toast(`Plano importado: ${items.length-1} elementos. Con el lazo puedes tocarlos o rodearlos para borrar`);
+  const items=cadItems(G,win,false);placeLayer('DWG: '+name,items);toast(`Plano importado: ${items.length-1} elementos. Para moverlo, cambiar su tamaño o borrarlo, tócalo con el lazo`);
  }catch(e){toast('No se pudo convertir ese plano')}
 };
 /* geometría compartida para planos */
@@ -522,13 +523,14 @@ const BLACK='data:image/svg+xml,'+encodeURIComponent("<svg xmlns='http://www.w3.
 function isBlack(v){v=String(v).trim().toLowerCase().replace(/\s+/g,'');return v==='black'||v==='#000'||v==='#000000'||v==='#000000ff'||v==='rgb(0,0,0)'||v==='rgba(0,0,0,1)'||v==='currentcolor'}
 const cadCol=v=>{if(!v||isBlack(v))return'#ffffff';v=String(v).trim();return/^#[0-9a-f]{3,8}$/i.test(v)||/^rgba?\([\d.,\s%]+\)$/i.test(v)?v:'#ffffff'};
 function cadItems(G,win,flipY){
+ const gid=newId();
  const bw=Math.max(win[2]-win[0],1e-6),bh=Math.max(win[3]-win[1],1e-6),sw=Math.min(W*.85,H*.75*bw/bh)/view.z,k=sw/bw,[cx,cy]=toW(W/2,H/2),ox=cx-sw/2,oy=cy-bh*k/2;
  const X=x=>ox+(x-win[0])*k,Y=y=>flipY?oy+(win[3]-y)*k:oy+(y-win[1])*k,items=[{type:'img',src:BLACK,x:ox,y:oy,w:bw*k,h:bh*k,size:0}];
  for(const g of G){const color=typeof g.c==='number'?(ACI[g.c]||'#ffffff'):cadCol(g.c);
   if(g.k==='l'){const pts=g.p.filter(q=>isFinite(q[0])&&isFinite(q[1])).map(q=>[X(q[0]),Y(q[1]),1]);if(pts.length>1)items.push({tool:'cad',color,size:1/view.z,alpha:1,pts})}
   else if(isFinite(g.h)&&g.h>0)items.push({type:'txt',x:X(g.x),y:Y(g.y),h:g.h*k,rot:flipY?-g.rot:g.rot,text:String(g.t).slice(0,500),al:g.al,bl:g.bl,color,alpha:1,size:0});
  }
- return items;
+ return items.map(it=>({...it,g:gid,lock:true}));
 }
 function clipSeg(a,c,b){let t0=0,t1=1;const dx=c[0]-a[0],dy=c[1]-a[1],p=[-dx,dx,-dy,dy],q=[a[0]-b[0],b[2]-a[0],a[1]-b[1],b[3]-a[1]];
  for(let i=0;i<4;i++){if(p[i]===0){if(q[i]<0)return null}else{const r=q[i]/p[i];if(p[i]<0){if(r>t1)return null;if(r>t0)t0=r}else{if(r<t0)return null;if(r<t1)t1=r}}}
@@ -661,7 +663,7 @@ function importDXF(txt,name){
  for(const g of G){if(g.k==='l')g.p.forEach(q=>ex(q[0],q[1]));else ex(g.x,g.y)}
  if(!G.length||!isFinite(a)){toast('No encontré dibujo en ese DXF');return}
  const m=Math.max(c-a,d-b)*.03,items=cadItems(G,[a-m,b-m,c+m,d+m],true);
- placeLayer('Plano: '+name,items);toast(`Plano importado: ${items.length-1} elementos. Con el lazo puedes tocarlos o rodearlos para borrar`);
+ placeLayer('Plano: '+name,items);toast(`Plano importado: ${items.length-1} elementos. Para moverlo, cambiar su tamaño o borrarlo, tócalo con el lazo`);
 }
 $('fileIn').onchange=async e=>{
  const f=e.target.files[0];e.target.value='';if(!f)return;const n=(f.name||'archivo').slice(0,40),ext=(n.split('.').pop()||'').toLowerCase();
