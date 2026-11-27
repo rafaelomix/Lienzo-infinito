@@ -83,6 +83,13 @@ h3{margin:0 0 10px;font-size:14px;font-weight:600}
 #modal p{margin:0 0 12px;font-size:13px;color:var(--mute);text-align:center}
 .row{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 #hint{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);font-size:13px;color:var(--mute);background:var(--ui);padding:8px 14px;border-radius:18px;border:1px solid var(--line);z-index:1;transition:opacity .5s;pointer-events:none;text-align:center;width:max-content;max-width:calc(100vw - 24px)}
+#crop{position:fixed;inset:0;z-index:7;background:var(--paper);display:none;flex-direction:column}
+#crop.open{display:flex}
+.crh{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px}
+.crh b{flex:1 1 220px;font-size:17px}
+#crView{flex:1;position:relative;overflow:hidden;margin:0 12px;border:2px solid var(--acc);border-radius:10px;background:#fff;touch-action:none;cursor:grab}
+#crImg{position:absolute;max-width:none;user-select:none;-webkit-user-drag:none;pointer-events:none}
+.crp{margin:8px 12px 14px;color:var(--mute);font-size:13px}
 @media(max-width:600px){
  #tools{left:50%;top:auto;bottom:10px;transform:translateX(-50%);flex-direction:row;gap:2px;padding:4px}
  #tools button{width:42px;height:42px}.desk,#dname,#zoom{display:none!important}
@@ -147,6 +154,12 @@ h3{margin:0 0 10px;font-size:14px;font-weight:600}
 </div>
 
 <div id="dlg" role="dialog"><div class="card"><h3 id="dlgT"></h3><input id="dlgI" maxlength="60" autocomplete="off"><div class="row"><button class="btn" id="dlgNo">Cancelar</button><button class="btn pri" id="dlgOk">Aceptar</button></div></div></div>
+
+<div id="crop" role="dialog" aria-label="Encuadrar plano">
+ <div class="crh"><b>Encuadra la zona que quieres traer</b><button class="btn" id="crAll">Ver todo</button><button class="btn" id="crNo">Cancelar</button><button class="btn pri" id="crOk">Importar vista</button></div>
+ <div id="crView"><img id="crImg" alt="Vista del plano"></div>
+ <p class="crp">Arrastra para mover; pellizca o usa la rueda para acercar. Se importa exactamente lo que ves dentro del marco.</p>
+</div>
 
 <div id="hint">Dos dedos: mover y zoom · toque con dos dedos: deshacer · mantén quieto al final del trazo: línea recta</div>
 
@@ -443,6 +456,59 @@ async function importPDF(f,name){
  for(const pn of pages){const pg=await doc.getPage(pn),v1=pg.getViewport({scale:1}),vp=pg.getViewport({scale:Math.min(4,2400/Math.max(v1.width,v1.height))}),c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);await pg.render({canvasContext:g,viewport:vp}).promise;cs.push(c)}
  if(cs.length){await addImages(cs,'PDF: '+name,true);toast(cs.length>1?`${cs.length} páginas importadas`:'PDF importado')}
 }
+/* DWG: lector LibreDWG (WebAssembly) → SVG → encuadre → imagen vectorial */
+let dwgLib=null;
+async function getDwg(){if(dwgLib)return dwgLib;const B='https://cdn.jsdelivr.net/npm/@mlightcad/libredwg-web@0.9.4/';const m=await import(B+'dist/libredwg-web.js');dwgLib=await m.LibreDwg.create(B+'wasm');return dwgLib}
+async function importDWG(f,name){
+ toast('Cargando el lector de DWG (la primera vez tarda un poco)…');let lib;
+ try{lib=await getDwg()}catch(e){await ask(window.claude?'Aquí, dentro de Claude, no se puede cargar el lector de DWG. Ábrelo desde la versión de GitHub, o en AutoCAD/ZWCAD guarda como DXF e impórtalo.':'No se pudo cargar el lector de DWG. Comprueba la conexión, o guarda el archivo como DXF e impórtalo.');return}
+ toast('Leyendo el plano…');let svg='';
+ try{const ptr=lib.dwg_read_data(await f.arrayBuffer(),0);if(!ptr)throw 0;const dbx=lib.convert(ptr);try{lib.dwg_free(ptr)}catch(e){}svg=lib.dwg_to_svg(dbx)}catch(e){}
+ if(!svg){await ask('No pude leer ese DWG (puede ser de una versión muy reciente). Prueba a guardarlo como DXF.');return}
+ openCrop(svg,name);
+}
+const SVGNS='http://www.w3.org/2000/svg',svgURL=t=>'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(t);
+let CR=null;const crP=new Map();
+function openCrop(text,name){
+ const root=new DOMParser().parseFromString(text,'image/svg+xml').documentElement;
+ if(!root||root.nodeName.toLowerCase()!=='svg'){toast('No se pudo dibujar ese plano');return}
+ root.querySelectorAll('script,foreignObject').forEach(n=>n.remove());
+ let vb=(root.getAttribute('viewBox')||'').trim().split(/[\s,]+/).map(Number);
+ if(vb.length!==4||vb.some(v=>!isFinite(v))||vb[2]<=0||vb[3]<=0)vb=[0,0,parseFloat(root.getAttribute('width'))||1000,parseFloat(root.getAttribute('height'))||1000];
+ root.setAttribute('viewBox',vb.join(' '));root.setAttribute('preserveAspectRatio','none');root.removeAttribute('width');root.removeAttribute('height');
+ CR={root,vb,name,z:1,tx:0,ty:0};$('crImg').src=svgURL(new XMLSerializer().serializeToString(root));
+ closePops();$('crop').classList.add('open');requestAnimationFrame(cropFit);
+}
+function cropFit(){const r=$('crView').getBoundingClientRect(),vb=CR.vb;CR.z=Math.min(r.width/vb[2],r.height/vb[3])*.96;CR.tx=(r.width-vb[2]*CR.z)/2;CR.ty=(r.height-vb[3]*CR.z)/2;cropApply()}
+function cropApply(){const i=$('crImg').style,vb=CR.vb;i.width=vb[2]*CR.z+'px';i.height=vb[3]*CR.z+'px';i.left=CR.tx+'px';i.top=CR.ty+'px'}
+function cropZoom(sx,sy,z){const vb=CR.vb,r=$('crView').getBoundingClientRect();z=clamp(z,Math.min(r.width/vb[2],r.height/vb[3])*.2,30000/Math.max(vb[2],vb[3]));const k=z/CR.z;CR.tx=sx-(sx-CR.tx)*k;CR.ty=sy-(sy-CR.ty)*k;CR.z=z;cropApply()}
+{const v=$('crView');let st=null;
+ const loc=e=>{const r=v.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]};
+ v.addEventListener('pointerdown',e=>{v.setPointerCapture(e.pointerId);crP.set(e.pointerId,loc(e));const P=[...crP.values()];
+  st=P.length>=2?{d:Math.hypot(P[0][0]-P[1][0],P[0][1]-P[1][1]),c:[(P[0][0]+P[1][0])/2,(P[0][1]+P[1][1])/2],z:CR.z,tx:CR.tx,ty:CR.ty}:{p:loc(e),tx:CR.tx,ty:CR.ty}});
+ v.addEventListener('pointermove',e=>{if(!crP.has(e.pointerId)||!st)return;crP.set(e.pointerId,loc(e));const P=[...crP.values()];
+  if(P.length>=2&&st.d){const d=Math.hypot(P[0][0]-P[1][0],P[0][1]-P[1][1]),c=[(P[0][0]+P[1][0])/2,(P[0][1]+P[1][1])/2];CR.z=st.z;CR.tx=st.tx;CR.ty=st.ty;cropZoom(st.c[0],st.c[1],st.z*d/st.d);CR.tx+=c[0]-st.c[0];CR.ty+=c[1]-st.c[1];cropApply()}
+  else if(st.p){const p=loc(e);CR.tx=st.tx+p[0]-st.p[0];CR.ty=st.ty+p[1]-st.p[1];cropApply()}});
+ const end=e=>{crP.delete(e.pointerId);const P=[...crP.values()];st=P.length===1?{p:P[0],tx:CR.tx,ty:CR.ty}:null};
+ v.addEventListener('pointerup',end);v.addEventListener('pointercancel',end);
+ v.addEventListener('wheel',e=>{e.preventDefault();const p=loc(e);cropZoom(p[0],p[1],CR.z*Math.exp(-e.deltaY*.0015))},{passive:false});
+}
+$('crAll').onclick=()=>cropFit();
+$('crNo').onclick=()=>{$('crop').classList.remove('open');CR=null};
+const loadImg=u=>new Promise((ok,ko)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=ko;i.src=u});
+function placeImg(src,ar,name){const[cx,cy]=toW(W/2,H/2),w=Math.min(W*.8,H*.75*ar)/view.z,h=w/ar;placeLayer(name,[{type:'img',src,x:cx-w/2,y:cy-h/2,w,h,size:0}])}
+$('crOk').onclick=async()=>{
+ if(!CR)return;const r=$('crView').getBoundingClientRect(),{vb,z,tx,ty,root,name}=CR;
+ const x0=vb[0]-tx/z,y0=vb[1]-ty/z,w=r.width/z,h=r.height/z,pw=Math.round(Math.min(4000,r.width*3)),ph=Math.round(pw*h/w);
+ const S2=root.cloneNode(true);S2.setAttribute('viewBox',`${x0} ${y0} ${w} ${h}`);S2.setAttribute('width',pw);S2.setAttribute('height',ph);S2.setAttribute('preserveAspectRatio','xMidYMid meet');
+ const bg=document.createElementNS(SVGNS,'rect');[['x',x0],['y',y0],['width',w],['height',h],['fill','#fff']].forEach(a=>bg.setAttribute(a[0],a[1]));S2.insertBefore(bg,S2.firstChild);
+ const txt=new XMLSerializer().serializeToString(S2);$('crop').classList.remove('open');CR=null;toast('Importando la vista…');
+ try{
+  if(txt.length<15e5){let src='';if(assets){try{const u=await assets.upload(new Blob([txt],{type:'image/svg+xml'}));if(u&&typeof u.url==='string')src=u.url}catch(e){}}placeImg(src||svgURL(txt),pw/ph,'DWG: '+name)}
+  else{const im=await loadImg(svgURL(txt)),c=document.createElement('canvas');c.width=pw;c.height=ph;c.getContext('2d').drawImage(im,0,0,pw,ph);await addImages([c],'DWG: '+name,true)}
+  toast('Plano importado: pinta encima en tu capa');
+ }catch(e){toast('No se pudo importar esa vista')}
+};
 /* DXF (ASCII): líneas, polilíneas con arcos, círculos, arcos, elipses, splines, textos, cotas y bloques */
 function parseDXF(txt){
  const L=txt.split(/\r\n|\r|\n/),recs=[];let r=null;
@@ -511,7 +577,7 @@ function importDXF(txt,name){
 $('fileIn').onchange=async e=>{
  const f=e.target.files[0];e.target.value='';if(!f)return;const n=(f.name||'archivo').slice(0,40),ext=(n.split('.').pop()||'').toLowerCase();
  try{
-  if(ext==='dwg'){await ask('Los archivos DWG no se pueden leer en el navegador. En AutoCAD o ZWCAD usa «Guardar como» → DXF e importa ese archivo.');return}
+  if(ext==='dwg'){await importDWG(f,n.replace(/\.dwg$/i,''));return}
   if(ext==='dxf'){toast('Leyendo plano…');importDXF(await f.text(),n.replace(/\.dxf$/i,''));return}
   if(ext==='pdf'||f.type==='application/pdf'){await importPDF(f,n.replace(/\.pdf$/i,''));return}
   if((f.type||'').startsWith('image/')||/^(jpe?g|png|gif|webp|heic|heif|bmp)$/.test(ext)){await importPhoto(f);return}
